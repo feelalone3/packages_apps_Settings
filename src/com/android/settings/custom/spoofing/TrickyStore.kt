@@ -9,9 +9,11 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.UserHandle
 import android.provider.Settings
+import android.security.trickystore.KeyBoxManager
 import android.security.trickystore.TrickyStoreService
 import android.util.Base64
 import android.widget.Toast
@@ -22,6 +24,7 @@ import androidx.preference.Preference
 import com.android.internal.logging.nano.MetricsProto
 import com.android.settings.R
 import com.android.settings.SettingsPreferenceFragment
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,31 +38,61 @@ class TrickyStore : SettingsPreferenceFragment() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.data?.let { uri ->
-                lifecycleScope.launch {
-                    val context = requireContext()
-                    val imported = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val bytes = context.contentResolver.openInputStream(uri)?.use {
-                                it.readNBytes(1024 * 1024 + 1)
-                            } ?: throw IllegalArgumentException("Cannot read keybox")
-                            require(bytes.size <= 1024 * 1024) { "Keybox is too large" }
-                            ActivityManager.getService().setSpoofTrickyStoreKeyBox(
-                                Base64.encodeToString(bytes, Base64.NO_WRAP))
-                        }
+            result.data?.data?.let { uri -> importKeybox(uri) }
+        }
+    }
+
+    /**
+     * Keybox management and Duck RKP share this importer. A plain keybox XML file
+     * is stored as that document. A capture is reduced to the keybox XML inside it,
+     * or to a keybox built from PEM keys and certificates, before the framework
+     * loader checks it.
+     */
+    private fun importKeybox(uri: Uri) {
+        val context = requireContext()
+        lifecycleScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val xml = KeyBoxManager.extract(readCapture(context, uri))
+                    val problem = KeyBoxManager.validate(xml)
+                    if (problem != null) {
+                        throw IllegalArgumentException(problem)
                     }
-                    if (!isAdded) return@launch
-                    imported.fold(
-                        onSuccess = {
-                            killGms()
-                            toast(getString(R.string.ts_keybox_imported))
-                            refreshStatus()
-                        },
-                        onFailure = { toast(getString(R.string.ts_failed, it.message ?: "")) }
+                    ActivityManager.getService().setSpoofTrickyStoreKeyBox(
+                        Base64.encodeToString(xml.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     )
                 }
             }
+            if (!isAdded) return@launch
+            imported.fold(
+                onSuccess = {
+                    killGms()
+                    toast(getString(R.string.ts_keybox_imported))
+                    refreshStatus()
+                },
+                onFailure = {
+                    toast(getString(R.string.ts_keybox_extract_failed, it.message ?: ""))
+                }
+            )
         }
+    }
+
+    private fun readCapture(context: Context, uri: Uri): ByteArray {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                total += n
+                if (total > MAX_CAPTURE_BYTES) {
+                    throw IllegalArgumentException("Capture is larger than 256 KiB")
+                }
+                out.write(chunk, 0, n)
+            }
+            return out.toByteArray()
+        } ?: throw IllegalArgumentException("Cannot read keybox")
     }
 
     private val targetPicker = registerForActivityResult(
@@ -274,6 +307,7 @@ class TrickyStore : SettingsPreferenceFragment() {
     override fun getMetricsCategory(): Int = MetricsProto.MetricsEvent.VIEW_UNKNOWN
 
     companion object {
+        private const val MAX_CAPTURE_BYTES = 256 * 1024
         private const val KEYBOX_KEY = "spoof_trickystore_keybox"
         private const val TARGET_KEY = TrickyStoreAppSettings.TARGET_KEY
         internal const val PATCH_KEY = "spoof_trickystore_patch"
