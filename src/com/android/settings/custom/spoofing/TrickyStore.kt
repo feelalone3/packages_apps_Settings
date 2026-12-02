@@ -12,6 +12,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.UserHandle
 import android.provider.Settings
+import android.security.trickystore.TrickyStoreService
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -128,30 +129,35 @@ class TrickyStore : SettingsPreferenceFragment() {
     }
 
     private fun refreshStatus() {
-        val keyboxExists = !Settings.Secure.getString(
-            requireContext().contentResolver, KEYBOX_KEY
-        ).isNullOrEmpty() || rkpController?.hasKeybox == true
+        val resolver = requireContext().contentResolver
+        val owner = UserHandle.myUserId() == UserHandle.USER_SYSTEM
+        val rkpEnabled = rkpController?.isEnabled == true
+        val rkpGenerated = rkpController?.hasGeneratedKeybox == true || rkpController?.isActive == true
+        val storedKeyboxExists = !Settings.Secure.getString(resolver, KEYBOX_KEY).isNullOrEmpty()
+        val keyboxExists = storedKeyboxExists || rkpController?.hasKeybox == true || rkpGenerated
 
-        val targetContent = Settings.Secure.getString(requireContext().contentResolver, TARGET_KEY)
+        val targetContent = Settings.Secure.getString(resolver, TARGET_KEY)
         val targetCount = if (!targetContent.isNullOrEmpty()) {
             targetContent.lines().count { it.isNotBlank() }
         } else 0
 
         findPreference<Preference>("ts_import_keybox")?.summary =
             when {
-                rkpController?.hasGeneratedKeybox == true -> getString(R.string.ts_rkp_keybox_stored)
+                rkpGenerated -> getString(R.string.ts_rkp_keybox_stored)
                 keyboxExists -> getString(R.string.ts_keybox_installed)
                 else -> getString(R.string.ts_no_keybox)
             }
 
-        findPreference<Preference>("ts_delete_keybox")?.isEnabled =
-            keyboxExists && UserHandle.myUserId() == UserHandle.USER_SYSTEM
+        findPreference<Preference>("ts_delete_keybox")?.apply {
+            isVisible = !rkpEnabled
+            isEnabled = keyboxExists && !rkpEnabled && owner
+        }
 
         findPreference<Preference>("ts_manage_targets")?.summary =
             if (targetCount > 0) getString(R.string.ts_target_apps_count, targetCount)
             else getString(R.string.ts_no_targets)
 
-        val patchDate = Settings.Secure.getString(requireContext().contentResolver, PATCH_KEY)
+        val patchDate = Settings.Secure.getString(resolver, PATCH_KEY)
         findPreference<Preference>("ts_security_patch")?.summary =
             if (!patchDate.isNullOrEmpty()) patchDate
             else getString(R.string.ts_no_patch)
@@ -231,7 +237,7 @@ class TrickyStore : SettingsPreferenceFragment() {
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val value = input.text.toString().trim()
-                if (value.isNotEmpty() && !value.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) {
+                if (value.isNotEmpty() && !TrickyStoreService.isValidPatchValue(value)) {
                     toast(getString(R.string.ts_invalid_patch_date))
                     return@setOnClickListener
                 }

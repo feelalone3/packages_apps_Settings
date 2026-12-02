@@ -10,6 +10,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import com.android.settings.R
 import com.android.settings.SettingsPreferenceFragment
@@ -28,17 +29,28 @@ internal class DuckRkpPreferenceController(
     private var state: Bundle? = null
     private var changing = false
     private val owner = UserHandle.myUserId() == UserHandle.USER_SYSTEM
+    private val category = fragment.findPreference<PreferenceCategory>("ts_rkp_category")
     private val toggle = fragment.findPreference<SwitchPreferenceCompat>("ts_rkp_enabled")
     private val provision = fragment.findPreference<Preference>("ts_rkp_provision")
     private val status = fragment.findPreference<Preference>("ts_rkp_status")
+
+    val isSupported: Boolean
+        get() = state?.getBoolean("available") == true
+
+    val isEnabled: Boolean
+        get() = isSupported && state?.getBoolean("enabled") == true
+
+    val isActive: Boolean
+        get() = isSupported && state?.getBoolean("active") == true
 
     val hasKeybox: Boolean
         get() = state?.getBoolean("has_keybox") == true
 
     val hasGeneratedKeybox: Boolean
-        get() = hasKeybox && state?.getBoolean("imported") == false
+        get() = isSupported && hasKeybox && state?.getBoolean("imported") == false
 
     fun start() {
+        category?.isVisible = false
         toggle?.isEnabled = false
         provision?.isEnabled = false
         toggle?.setOnPreferenceChangeListener { _, value ->
@@ -98,7 +110,9 @@ internal class DuckRkpPreferenceController(
         if (next != null && (previous == null
                     || next.getLong("revision") != previous.getLong("revision")
                     || next.getBoolean("active") != previous.getBoolean("active")
-                    || next.getBoolean("imported") != previous.getBoolean("imported"))) {
+                    || next.getBoolean("imported") != previous.getBoolean("imported")
+                    || next.getBoolean("available") != previous.getBoolean("available")
+                    || next.getBoolean("enabled") != previous.getBoolean("enabled"))) {
             onKeyboxChanged()
         }
     }
@@ -118,10 +132,11 @@ internal class DuckRkpPreferenceController(
         val current = state
         val available = current?.getBoolean("available") == true
         val imported = current?.getBoolean("imported") == true
-        val enabled = current?.getBoolean("enabled") == true
+        val enabled = available && current?.getBoolean("enabled") == true
         val busy = current?.getBoolean("busy") == true
+        category?.isVisible = owner && available
         toggle?.isChecked = enabled
-        toggle?.isEnabled = owner && (available || enabled) && !imported && !changing
+        toggle?.isEnabled = owner && available && !imported && !busy && !changing
         provision?.isEnabled = owner && available && enabled && !imported && !busy && !changing
                 && (current?.getLong("retry_after_ms") ?: 0L) == 0L
         status?.summary = when {
