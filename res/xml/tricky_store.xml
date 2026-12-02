@@ -27,6 +27,11 @@
             android:summary="@string/ts_no_keybox" />
 
         <Preference
+            android:key="ts_export_keybox"
+            android:title="@string/ts_export_keybox"
+            android:summary="@string/ts_export_keybox_summary" />
+
+        <Preference
             android:key="ts_delete_keybox"
             android:title="@string/ts_delete_keybox"
             android:summary="@string/ts_delete_keybox_summary" />

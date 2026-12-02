@@ -534,6 +534,9 @@
     <string name="ts_no_keybox">No keybox installed</string>
     <string name="ts_keybox_installed">Keybox installed</string>
     <string name="ts_keybox_imported">Keybox imported successfully</string>
+    <string name="ts_export_keybox">Export keybox</string>
+    <string name="ts_export_keybox_summary">Save active keybox as XML for backup or another device</string>
+    <string name="ts_keybox_exported">Keybox saved</string>
     <string name="ts_keybox_extract_failed">Could not read a keybox from that file: %s</string>
     <string name="ts_delete_keybox">Delete keybox</string>
     <string name="ts_delete_keybox_summary">Remove keybox file</string>

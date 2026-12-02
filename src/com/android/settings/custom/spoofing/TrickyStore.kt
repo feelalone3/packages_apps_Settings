@@ -95,6 +95,49 @@ class TrickyStore : SettingsPreferenceFragment() {
         } ?: throw IllegalArgumentException("Cannot read keybox")
     }
 
+    private val keyboxExport = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        val context = requireContext()
+        val generated = rkpController?.isActive == true || rkpController?.hasGeneratedKeybox == true
+        lifecycleScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    val xml = exportableKeybox(context, generated)
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(xml.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalArgumentException("Could not save the keybox")
+                }
+            }
+            if (!isAdded) return@launch
+            exported.fold(
+                onSuccess = { toast(getString(R.string.ts_keybox_exported)) },
+                onFailure = { toast(getString(R.string.ts_keybox_extract_failed, it.message ?: "")) }
+            )
+        }
+    }
+
+    /**
+     * The active keybox, reduced to the document Tricky Store loads. The same
+     * check runs on import, so a saved file is accepted on another phone.
+     */
+    private fun exportableKeybox(context: Context, generated: Boolean): String {
+        // Device RKP keeps its keybox in the framework, not in Settings.
+        val stored = if (generated) {
+            ActivityManager.getService().spoofTrickyStoreKeyBox
+        } else {
+            Settings.Secure.getString(context.contentResolver, KEYBOX_KEY)
+        }
+        val decoded = TrickyStoreService.decodeKeybox(stored ?: "")
+            ?: throw IllegalArgumentException("No keybox is stored")
+        val xml = KeyBoxManager.extract(decoded.toByteArray(Charsets.UTF_8))
+        val problem = KeyBoxManager.validate(xml)
+        if (problem != null) throw IllegalArgumentException(problem)
+        return xml
+    }
+
     private val targetPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -131,6 +174,16 @@ class TrickyStore : SettingsPreferenceFragment() {
                 type = "*/*"
             }
             keyboxPicker.launch(intent)
+            true
+        }
+
+        findPreference<Preference>("ts_export_keybox")?.setOnPreferenceClickListener {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/xml"
+                putExtra(Intent.EXTRA_TITLE, "keybox.xml")
+            }
+            keyboxExport.launch(intent)
             true
         }
 
@@ -180,6 +233,9 @@ class TrickyStore : SettingsPreferenceFragment() {
                 keyboxExists -> getString(R.string.ts_keybox_installed)
                 else -> getString(R.string.ts_no_keybox)
             }
+
+        findPreference<Preference>("ts_export_keybox")?.isEnabled =
+            (keyboxExists || rkpGenerated) && owner
 
         findPreference<Preference>("ts_delete_keybox")?.apply {
             isVisible = !rkpEnabled
