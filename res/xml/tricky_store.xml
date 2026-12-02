@@ -60,6 +60,10 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:key="ts_keybox_details_category"
+        android:title="@string/ts_kb_details_title" />
+
+    <PreferenceCategory
         android:key="ts_target_category"
         android:title="@string/ts_target_configuration">
 

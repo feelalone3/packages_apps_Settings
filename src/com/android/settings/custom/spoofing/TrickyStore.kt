@@ -21,18 +21,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
+import androidx.preference.PreferenceCategory
 import com.android.internal.logging.nano.MetricsProto
 import com.android.settings.R
 import com.android.settings.SettingsPreferenceFragment
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class TrickyStore : SettingsPreferenceFragment() {
 
     private var rkpController: DuckRkpPreferenceController? = null
+    private var detailsJob: Job? = null
 
     private val keyboxPicker = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -206,6 +209,8 @@ class TrickyStore : SettingsPreferenceFragment() {
             true
         }
 
+        findPreference<PreferenceCategory>("ts_keybox_details_category")?.isVisible = false
+
         refreshStatus()
     }
 
@@ -252,6 +257,128 @@ class TrickyStore : SettingsPreferenceFragment() {
             else getString(R.string.ts_no_patch)
 
         findPreference<Preference>("ts_verification_mode")?.summary = buildVerificationSummary()
+        refreshKeyboxDetails()
+    }
+
+    /**
+     * Describes whichever keybox is in use. Device RKP keeps its generated keybox in
+     * the framework, not in Settings, so it is read from there while RKP is active.
+     */
+    private fun refreshKeyboxDetails() {
+        val ctx = context ?: return
+        val generated = rkpController?.isActive == true || rkpController?.hasGeneratedKeybox == true
+        detailsJob?.cancel()
+        detailsJob = lifecycleScope.launch {
+            val details = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stored = if (generated) {
+                        ActivityManager.getService().spoofTrickyStoreKeyBox
+                    } else {
+                        Settings.Secure.getString(ctx.contentResolver, KEYBOX_KEY)
+                    }
+                    stored?.takeIf { it.isNotEmpty() }
+                        ?.let { TrickyStoreService.decodeKeybox(it) }
+                        ?.let { KeyboxDetails.analyze(it) }
+                }.getOrNull()
+            }
+            if (isAdded) populateKeyboxDetails(details)
+        }
+    }
+
+    private fun populateKeyboxDetails(details: KeyboxDetails.Result?) {
+        val category = findPreference<PreferenceCategory>("ts_keybox_details_category") ?: return
+        category.removeAll()
+        category.isVisible = details != null
+        if (details == null) return
+
+        val ctx = context ?: return
+        fun addRow(label: String, value: String, note: String? = null) {
+            category.addPreference(Preference(ctx).apply {
+                title = label
+                summary = if (note.isNullOrEmpty()) value else "$value\n$note"
+                isSelectable = false
+                isSingleLineTitle = false
+            })
+        }
+
+        addRow(
+            label = getString(R.string.ts_kb_manufacturer),
+            value = details.manufacturer ?: getString(R.string.ts_kb_manufacturer_unknown),
+            note = when (details.manufacturerSource) {
+                KeyboxDetails.ManufacturerSourceKind.RKP ->
+                    getString(R.string.ts_kb_source_rkp)
+                KeyboxDetails.ManufacturerSourceKind.SUBJECT ->
+                    details.issuerOrganisation
+                        ?.let { getString(R.string.ts_kb_source_subject_org, it) }
+                        ?: getString(R.string.ts_kb_source_subject)
+                KeyboxDetails.ManufacturerSourceKind.NONE ->
+                    details.issuerOrganisation
+                        ?.let { getString(R.string.ts_kb_source_org_only, it) }
+                        ?: getString(R.string.ts_kb_source_none)
+            },
+        )
+
+        details.teeVendor?.let { vendor ->
+            addRow(label = getString(R.string.ts_kb_tee_vendor), value = vendor)
+        }
+
+        val software = KeyboxDetails.SecurityLevel.SOFTWARE in details.securityLevels
+        addRow(
+            label = getString(R.string.ts_kb_security_level),
+            value = details.securityLevels
+                .map { getString(securityLevelLabel(it)) }
+                .joinToString(" \u00b7 "),
+            note = getString(
+                if (software) R.string.ts_kb_level_software_note else R.string.ts_kb_level_note
+            ),
+        )
+
+        addRow(
+            label = getString(R.string.ts_kb_root),
+            value = details.rootLabels.joinToString(" \u00b7 ")
+                .ifEmpty { getString(R.string.ts_kb_root_unknown) },
+        )
+
+        details.keys.forEach { key ->
+            val rkp = key.rkp ?: return@forEach
+            addRow(
+                label = getString(R.string.ts_kb_rkp_title, key.algorithm),
+                value = listOfNotNull(rkp.manufacturer, rkp.validatedEntity)
+                    .joinToString(" \u00b7 ")
+                    .ifEmpty { getString(R.string.ts_kb_manufacturer_unknown) },
+                note = listOfNotNull(
+                    rkp.certsIssued?.let { getString(R.string.ts_kb_rkp_certs, it) },
+                    rkp.issue?.let { getString(R.string.ts_kb_rkp_issue, it) },
+                ).joinToString("\n").takeIf { it.isNotEmpty() },
+            )
+        }
+
+        details.keys.forEach { key ->
+            key.certs.forEachIndexed { index, cert ->
+                val role = when {
+                    index == 0 -> R.string.ts_kb_cert_attest_key
+                    cert.isRoot -> R.string.ts_kb_cert_root
+                    else -> R.string.ts_kb_cert_intermediate
+                }
+                addRow(
+                    label = getString(role, key.algorithm, cert.publicKey),
+                    value = cert.subject,
+                    note = getString(
+                        R.string.ts_kb_cert_note,
+                        cert.serialHex,
+                        KeyboxDetails.formatDate(cert.notBefore),
+                        KeyboxDetails.formatDate(cert.notAfter),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun securityLevelLabel(level: KeyboxDetails.SecurityLevel): Int = when (level) {
+        KeyboxDetails.SecurityLevel.STRONGBOX -> R.string.ts_kb_level_strongbox
+        KeyboxDetails.SecurityLevel.TEE -> R.string.ts_kb_level_tee
+        KeyboxDetails.SecurityLevel.SOFTWARE -> R.string.ts_kb_level_software
+        KeyboxDetails.SecurityLevel.UNKNOWN -> R.string.ts_kb_level_unknown
     }
 
     private fun buildVerificationSummary(): String {
